@@ -1,0 +1,273 @@
+<html xmlns:th="http://www.thymeleaf.org"
+      xmlns:layout="http://www.ultraq.net.nz/thymeleaf/layout"
+      layout:decorate="~{layouts/layout}">
+<div layout:fragment="content" class="container-fluid my-3">
+
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+    <meta name="_csrf" th:content="${_csrf.token}"/>
+    <meta name="_csrf_header" th:content="${_csrf.headerName}"/>
+
+    <div class="row">
+        <div class="col-lg-8">
+            <div id="map" style="width:100%;height:750px; border-radius: 10px; border: 1px solid #ddd;"></div>
+        </div>
+
+        <div class="col-lg-4">
+            <div class="card" style="height: 750px;">
+                <div class="card-header bg-dark text-white text-center">맛집 상세 정보</div>
+                <div class="card-body d-flex flex-column p-0">
+
+                    <div id="guide-text" class="text-center mt-5 text-muted p-3">
+                        <h4 class="mb-3">📍 식당을 선택해주세요</h4>
+                        <p>지도에서 마커를 클릭하거나<br>상단 메뉴에서 카테고리를 선택하세요.</p>
+                        <div th:if="${keyword != null}" class="alert alert-info mt-3">
+                            검색어: <strong th:text="${keyword}"></strong>
+                        </div>
+                    </div>
+
+                    <div id="review-section" style="display: none; height: 100%; overflow: hidden;">
+                        <div class="p-3 border-bottom bg-light">
+                            <div class="d-flex justify-content-between align-items-center mb-1">
+                                <h3 id="place-name" class="fw-bold mb-0">식당 이름</h3>
+                                <button id="btn-wish" class="btn btn-outline-danger btn-sm rounded-circle" onclick="toggleWish()" style="width: 40px; height: 40px;">
+                                    <i id="icon-wish" class="bi bi-heart"></i>
+                                </button>
+                            </div>
+                            <p id="place-cate" class="text-secondary small mb-2">카테고리</p>
+                            <div class="mb-2">
+                                <span class="badge bg-warning text-dark">⭐ 평균 별점</span>
+                                <span id="avg-rating" class="fw-bold">0.0</span>
+                                <span class="text-muted small">(리뷰 <span id="review-count">0</span>개)</span>
+                            </div>
+                            <p id="place-addr" class="text-muted small mb-1">주소 정보</p>
+                            <p id="place-phone" class="text-muted small mb-2">전화번호</p>
+                            <a id="place-link" href="#" target="_blank" class="btn btn-sm btn-outline-dark w-100">🍽️ 메뉴 및 상세정보 보기 (카카오)</a>
+                        </div>
+                        <div id="review-list" class="flex-grow-1 overflow-auto p-3" style="background-color: #f8f9fa;"></div>
+                        <div class="p-3 border-top bg-white">
+                            <form onsubmit="return false;">
+                                <input type="hidden" id="selected-place-id">
+                                <div class="input-group mb-2">
+                                    <select class="form-select" id="review-rating" style="max-width: 120px;">
+                                        <option value="5">⭐⭐⭐⭐⭐</option>
+                                        <option value="4">⭐⭐⭐⭐</option>
+                                        <option value="3">⭐⭐⭐</option>
+                                        <option value="2">⭐⭐</option>
+                                        <option value="1">⭐</option>
+                                    </select>
+                                    <input type="text" id="review-content" class="form-control" placeholder="한줄평을 남겨주세요">
+                                </div>
+                                <button type="button" class="btn btn-primary w-100" onclick="submitReview()" style="position: relative; z-index: 9999;">
+                                    리뷰 등록하기
+                                </button>
+                            </form>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script type="text/javascript" src="//dapi.kakao.com/v2/maps/sdk.js?appkey=c0b895ee84eeee6bf32738038e1d08c1&libraries=services"></script>
+
+    <script th:inline="javascript">
+        const currentUser = [[${#authentication.principal == 'anonymousUser' ? null : #authentication.name}]];
+        var currentPlaceInfo = {};
+        var isInitialLoad = true;
+
+        // --- 1. 지도 생성 ---
+        var container = document.getElementById('map');
+        var options = { center: new kakao.maps.LatLng(37.4562557, 126.7052062), level: 3 };
+        var map = new kakao.maps.Map(container, options);
+        var ps = new kakao.maps.services.Places();
+        var infowindow = new kakao.maps.InfoWindow({zIndex:1});
+        var markers = [];
+
+        // --- 2. 초기 실행 로직 ---
+        var headerKeyword = [[${keyword}]];
+        if (headerKeyword) {
+            isInitialLoad = false;
+            searchPlaces(headerKeyword);
+        } else {
+            isInitialLoad = true;
+            ps.categorySearch('FD6', placesSearchCB, { location: map.getCenter() });
+        }
+
+        // --- 3. 검색 함수 ---
+        function searchByInput() {
+            var keyword = document.getElementById('search-keyword').value; // 이 요소는 헤더에 있지만 JS로 접근 가능
+            if(keyword) {
+                isInitialLoad = false;
+                searchPlaces(keyword);
+            }
+        }
+
+        function searchPlaces(keyword) {
+            if (!keyword.includes('인천')) { keyword = '인천 ' + keyword; }
+            removeMarker();
+            ps.keywordSearch(keyword, placesSearchCB, { category_group_code: 'FD6' });
+        }
+
+        function placesSearchCB(data, status, pagination) {
+            if (status === kakao.maps.services.Status.OK) {
+                displayPlaces(data);
+                if (pagination.hasNextPage) pagination.nextPage();
+            } else if (status === kakao.maps.services.Status.ZERO_RESULT) {
+                return;
+            } else if (status === kakao.maps.services.Status.ERROR) {
+                alert('검색 중 오류 발생');
+            }
+        }
+
+        function displayPlaces(places) {
+            var bounds = new kakao.maps.LatLngBounds();
+            for ( var i=0; i<places.length; i++ ) {
+                addMarker(places[i]);
+                bounds.extend(new kakao.maps.LatLng(places[i].y, places[i].x));
+            }
+            if (!isInitialLoad && places.length > 0) {
+                var firstPlace = places[0];
+                map.setCenter(new kakao.maps.LatLng(firstPlace.y, firstPlace.x));
+                map.setLevel(9);
+            }
+        }
+
+        // --- 4. 마커 및 기타 기능 ---
+        function addMarker(place) {
+            var marker = new kakao.maps.Marker({ map: map, position: new kakao.maps.LatLng(place.y, place.x) });
+            var hoverContent = `
+                <div style="padding:10px; font-size:12px; width:200px; line-height:1.5;">
+                    <strong style="font-size:14px; display:block; margin-bottom:3px; color:#333;">${place.place_name}</strong>
+                    <span style="display:block; color:#888; margin-bottom:5px;">${place.category_name}</span>
+                    <div style="color:#555;">${place.road_address_name || place.address_name}</div>
+                </div>`;
+            var hoverWindow = new kakao.maps.InfoWindow({ zIndex: 1, content: hoverContent });
+            kakao.maps.event.addListener(marker, 'mouseover', function() { hoverWindow.open(map, marker); });
+            kakao.maps.event.addListener(marker, 'mouseout', function() { hoverWindow.close(); });
+            kakao.maps.event.addListener(marker, 'click', function() { infowindow.close(); openSidePanel(place); });
+            markers.push(marker);
+        }
+
+        function removeMarker() { for ( var i = 0; i < markers.length; i++ ) { markers[i].setMap(null); } markers = []; }
+
+        function openSidePanel(place) {
+            document.getElementById('guide-text').style.display = 'none';
+            document.getElementById('review-section').style.display = 'flex';
+            document.getElementById('review-section').style.flexDirection = 'column';
+            document.getElementById('place-name').innerText = place.place_name;
+            document.getElementById('place-cate').innerText = place.category_name;
+            document.getElementById('place-addr').innerText = place.road_address_name || place.address_name;
+            document.getElementById('place-phone').innerText = place.phone || '전화번호 없음';
+            document.getElementById('place-link').href = place.place_url;
+            document.getElementById('selected-place-id').value = place.id;
+            currentPlaceInfo = { placeId: place.id, placeName: place.place_name, address: place.road_address_name || place.address_name, category: place.category_name, placeUrl: place.place_url };
+            checkWishStatus(place.id);
+            getReviews(place.id);
+        }
+
+        // API 및 리뷰 기능들
+        function callApi(url, method, data, successMsg) {
+            var headers = { 'Content-Type': 'application/json' };
+            var csrfToken = document.querySelector('meta[name="_csrf"]')?.content;
+            var csrfHeader = document.querySelector('meta[name="_csrf_header"]')?.content;
+            if (csrfToken && csrfHeader) headers[csrfHeader] = csrfToken;
+            var options = { method: method, headers: headers };
+            if (data) options.body = JSON.stringify(data);
+            return fetch(url, options).then(res => { if(res.ok){ if(successMsg) alert(successMsg); return res; } throw new Error(res.status); }).catch(e=>{console.error(e); throw e;});
+        }
+        function checkWishStatus(placeId) {
+            var btn = document.getElementById('btn-wish'); var icon = document.getElementById('icon-wish');
+            btn.className = "btn btn-outline-danger btn-sm rounded-circle"; icon.className = "bi bi-heart";
+            fetch('/wish/status/' + placeId).then(res=>{if(res.ok)return res.json();return false;}).then(isWished=>{ if(isWished){ btn.className = "btn btn-danger btn-sm rounded-circle"; icon.className = "bi bi-heart-fill"; } }).catch(e=>{});
+        }
+
+        // ⭐ 수정된 찜 토글 함수 (메모 입력 prompt 삭제)
+        function toggleWish() {
+            var btn = document.getElementById('btn-wish');
+            var isCurrentlyWished = btn.classList.contains('btn-danger');
+
+            // 이미 찜 되어있을 때만 확인창 띄우기 (삭제 확인)
+            if (isCurrentlyWished) {
+                if(!confirm("찜 목록에서 삭제하시겠습니까?")) return;
+            }
+
+            // 메모는 입력받지 않고 빈 문자열로 처리
+            currentPlaceInfo.memo = "";
+
+            callApi('/wish/toggle', 'POST', currentPlaceInfo, null).then(res=>res.json()).then(isWished=>{
+                var btn = document.getElementById('btn-wish'); var icon = document.getElementById('icon-wish');
+                if (isWished) {
+
+                    btn.className = "btn btn-danger btn-sm rounded-circle";
+                    icon.className = "bi bi-heart-fill";
+                } else {
+
+                    btn.className = "btn btn-outline-danger btn-sm rounded-circle";
+                    icon.className = "bi bi-heart";
+                }
+            });
+        }
+
+        function getReviews(placeId) {
+            var listContainer = document.getElementById('review-list');
+            listContainer.innerHTML = '<div class="text-center p-3">로딩중...</div>'; // 로딩 메시지를 먼저 띄웁니다.
+
+            fetch('/review/list/' + placeId).then(res=>res.json()).then(reviews=>{
+                listContainer.innerHTML = ''; // 리뷰를 가져오면 로딩 메시지를 지웁니다.
+                if (reviews.length === 0) { listContainer.innerHTML = '<div class="text-center text-muted small mt-3">리뷰가 없습니다.</div>'; updateAvgRating([]); return; }
+
+                reviews.forEach(review => {
+                    var starStr = '⭐'.repeat(review.rating);
+
+                    // ⚠️ 날짜 관련 변수(dateStr) 사용을 완전히 제거함
+
+                    var authorName = review.author ? review.author.username : '익명';
+                    var btns = '';
+                    if (currentUser && currentUser === authorName) {
+                        btns = `<div class="mt-1"><a href="javascript:void(0)" onclick="toggleEditMode(${review.id})" class="badge bg-secondary text-decoration-none">수정</a> <a href="javascript:void(0)" onclick="deleteReview(${review.id})" class="badge bg-danger text-decoration-none">삭제</a></div>`;
+                    }
+                    var html = `
+                        <div class="card mb-2 shadow-sm">
+                            <div class="card-body p-2">
+                                <div id="view-box-${review.id}">
+                                    <div class="d-flex justify-content-between align-items-center">
+                                        <small class="fw-bold">${authorName}</small>
+                                        <small class="text-warning">${starStr}</small>
+                                    </div>
+                                    <p class="card-text small mt-1 mb-1" style="white-space: pre-wrap;">${review.content}</p>
+                                    <div class="d-flex justify-content-between align-items-end">
+                                        <div class="text-muted" style="font-size: 10px;"></div>
+                                        ${btns}
+                                    </div>
+                                </div>
+                                <div id="edit-box-${review.id}" style="display: none;">
+                                    <div class="mb-2">
+                                        <select id="edit-rating-${review.id}" class="form-select form-select-sm mb-1">
+                                            <option value="5" ${review.rating==5?'selected':''}>⭐⭐⭐⭐⭐</option>
+                                            <option value="4" ${review.rating==4?'selected':''}>⭐⭐⭐⭐</option>
+                                            <option value="3" ${review.rating==3?'selected':''}>⭐⭐⭐</option>
+                                            <option value="2" ${review.rating==2?'selected':''}>⭐⭐</option>
+                                            <option value="1" ${review.rating==1?'selected':''}>⭐</option>
+                                        </select>
+                                        <textarea id="edit-content-${review.id}" class="form-control form-control-sm" rows="2">${review.content}</textarea>
+                                    </div>
+                                    <div class="text-end">
+                                        <button onclick="updateReview(${review.id})" class="btn btn-primary btn-sm" style="font-size: 11px;">저장</button>
+                                        <button onclick="toggleEditMode(${review.id})" class="btn btn-secondary btn-sm" style="font-size: 11px;">취소</button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>`;
+                    listContainer.innerHTML += html;
+                });
+                updateAvgRating(reviews);
+            }).catch(e=>{});
+        }
+        function toggleEditMode(id) { var v=document.getElementById(`view-box-${id}`), e=document.getElementById(`edit-box-${id}`); if(v.style.display==='none'){v.style.display='block';e.style.display='none';}else{v.style.display='none';e.style.display='block';} }
+        function updateReview(id) { var c=document.getElementById(`edit-content-${id}`).value, r=document.getElementById(`edit-rating-${id}`).value; if(!c)return; callApi('/review/modify/'+id, 'PUT', {placeId:"ign", content:c, rating:parseInt(r)}, "수정됨").then(r=>getReviews(document.getElementById('selected-place-id').value)); }
+        function submitReview() { var pid=document.getElementById('selected-place-id').value, c=document.getElementById('review-content').value, r=document.getElementById('review-rating').value; if(!c){alert('내용입력');return;} callApi('/review/create', 'POST', {placeId:pid, content:c, rating:parseInt(r)}, "등록됨").then(r=>{document.getElementById('review-content').value=''; getReviews(pid);}); }
+        function deleteReview(id) { if(confirm("삭제?")) callApi('/review/delete/'+id, 'DELETE', null, "삭제됨").then(r=>getReviews(document.getElementById('selected-place-id').value)); }
+        function updateAvgRating(rvs) { var c=document.getElementById('review-count'), r=document.getElementById('avg-rating'); c.innerText=rvs.length; if(rvs.length===0){r.innerText="0.0";return;} var s=0; rvs.forEach(v=>s+=v.rating); r.innerText=(s/rvs.length).toFixed(1); }
+    </script>
+</div>
+</html>
